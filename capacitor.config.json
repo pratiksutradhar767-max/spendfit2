@@ -1,0 +1,13 @@
+{
+  "appId": "com.spendfit.app",
+  "appName": "Spendfit",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#2563EB"
+    }
+  }
+}
