@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#2563EB" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>Spendfit — Daily, Weekly, Monthly & Yearly Spending Tracker</title>
@@ -52,7 +52,14 @@
 
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
-    html, body {
+    html {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+    }
+
+    body {
       margin: 0;
       padding: 0;
       min-height: 100%;
@@ -61,7 +68,7 @@
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       font-size: 15px;
       line-height: 1.45;
-      overflow-x: hidden;
+      overflow-x: clip;
     }
 
     button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
@@ -75,17 +82,17 @@
     .mb-12 { margin-bottom: 12px; }
     .muted { color: var(--text-muted); font-size: 12.5px; }
 
-    /* Auth Gate */
+    /* Auth Gate (Android WebView safe — no stacked gradients or fixed overflow clipping) */
     .auth-screen {
-      min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: center;
-      padding: calc(var(--safe-top) + 20px) 18px calc(var(--safe-bottom) + 24px);
-      background:
-        radial-gradient(circle at 12% 10%, rgba(37, 99, 235, 0.16), transparent 42%),
-        radial-gradient(circle at 90% 85%, rgba(79, 70, 229, 0.15), transparent 45%),
-        var(--bg);
+      padding: calc(var(--safe-top) + 28px) 18px calc(var(--safe-bottom) + 120px);
+      background: var(--bg);
+    }
+    @media (min-height: 760px) and (min-width: 700px) {
+      .auth-screen { align-items: center; }
     }
 
     .auth-card {
@@ -705,39 +712,47 @@
     }
     .fab:active { transform: scale(0.92); }
 
-    /* Sheets / Modals */
+    /* Sheets / Modals (avoid backdrop-filter blur which blanks Android WebView when password keyboard opens) */
     .backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.55);
-      backdrop-filter: blur(2px);
+      background: rgba(15, 23, 42, 0.62);
       display: none;
       align-items: flex-end;
       justify-content: center;
+      overflow-y: auto;
       z-index: 80;
     }
-    .backdrop.center { align-items: center; padding: 18px; }
+    .backdrop.center {
+      align-items: flex-start;
+      padding: calc(var(--safe-top) + 48px) 18px calc(var(--safe-bottom) + 48px);
+    }
     .backdrop.open { display: flex; }
 
     .sheet {
       width: 100%;
       max-width: 520px;
-      max-height: 92vh;
+      max-height: 88dvh;
       overflow-y: auto;
       background: var(--surface);
       border-radius: 24px 24px 0 0;
       padding: 12px 18px calc(var(--safe-bottom) + 22px);
       box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.25);
-      animation: slideUp 0.2s ease-out;
+      animation: fadeSheet 0.16s ease-out;
     }
     .backdrop.center .sheet {
       max-width: 400px;
       border-radius: 22px;
       padding: 20px;
+      margin: 0 auto;
     }
-    @keyframes slideUp {
-      from { transform: translateY(32px); opacity: 0.65; }
-      to { transform: translateY(0); opacity: 1; }
+    @keyframes fadeSheet {
+      from { opacity: 0.4; }
+      to { opacity: 1; }
+    }
+    .cl-modalBackdrop {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
     }
     .sheet-handle { width: 42px; height: 4px; border-radius: 999px; background: var(--border); margin: 0 auto 12px; }
     .sheet-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
@@ -3591,6 +3606,16 @@
         if (ln && isNativeCapacitor()) {
           ln.addListener("localNotificationActionPerformed", () => { if (currentUser) switchView("overview"); }).catch(() => {});
         }
+
+        // Keep focused inputs (especially password fields) scrolled cleanly above the Android soft keyboard
+        document.addEventListener("focusin", (e) => {
+          const tag = e.target && e.target.tagName;
+          if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && window.innerWidth < 768) {
+            setTimeout(() => {
+              try { e.target.scrollIntoView({ block: "center", behavior: "auto" }); } catch { /* ignore */ }
+            }, 260);
+          }
+        });
 
         // Automatic cross-device sync (Android <-> Desktop via Supabase)
         window.addEventListener("online", () => {

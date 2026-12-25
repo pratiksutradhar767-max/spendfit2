@@ -44,6 +44,19 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Configure Android soft keyboard resize mode
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            if (!xml.includes("windowSoftInputMode")) {
+              xml = xml.replace(/<activity\b([^>]*?)>/, (m, attrs) => "<activity" + attrs + " android:windowSoftInputMode=\"adjustResize\">");
+              fs.writeFileSync(p, xml, "utf8");
+              console.log("Set windowSoftInputMode=adjustResize in AndroidManifest.xml");
+            }
+          '
+
       - name: Build Debug APK
         working-directory: android
         run: |
