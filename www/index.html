@@ -809,6 +809,22 @@
     [data-theme="dark"] .toast { background: #F1F5F9; color: #0F172A; }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+    /* Desktop wide-screen comfort */
+    @media (min-width: 900px) {
+      .app-shell {
+        max-width: 760px;
+      }
+      .bottom-nav {
+        max-width: 760px;
+        border-left: 1px solid var(--border);
+        border-right: 1px solid var(--border);
+        border-radius: 18px 18px 0 0;
+      }
+      .fab {
+        right: max(24px, calc(50% - 356px));
+      }
+    }
+
     details summary {
       cursor: pointer;
       font-weight: 600;
@@ -1508,8 +1524,10 @@
       const CLERK_KEY_LS = "spendfit_clerk_pk";
       const CLERK_CACHE_LS = "spendfit_clerk_cached_user";
 
-      // Optional: Bake your free Supabase project URL & anon key here for automatic cloud backup across devices.
-      const DEFAULT_CLOUD_CONFIG = { url: "", anonKey: "" };
+      // Optional free Supabase Postgres sync (injected at CI build time from GitHub Secrets SUPABASE_URL & SUPABASE_ANON_KEY, or entered inside the app — NEVER commit keys to GitHub!)
+      const DEFAULT_SUPABASE_URL = "";
+      const DEFAULT_SUPABASE_ANON_KEY = "";
+      const DEFAULT_CLOUD_CONFIG = { url: DEFAULT_SUPABASE_URL, anonKey: DEFAULT_SUPABASE_ANON_KEY };
 
       const DB_NAME = "spendfit_db";
       const DB_VERSION = 1;
@@ -1562,6 +1580,8 @@
       let insightTf = "1w";
       let selectedCategory = "food";
       let toastTimer = null;
+      let isSyncing = false;
+      let autoSyncTimer = null;
 
       // ---------- Clerk Authentication Helpers ----------
       function getClerkPublishableKey() {
@@ -2047,11 +2067,13 @@
       }
 
       async function syncWithCloud(silent) {
+        if (isSyncing) return;
         const cfg = getCloudConfig();
         if (!cfg || !currentUser) return;
         let auth = null;
         try { auth = await getActiveCloudAuth(); } catch { auth = null; }
         if (!auth) return;
+        isSyncing = true;
         try {
           // 1. Pull remote rows
           const remoteRows = await supabaseFetch("/rest/v1/expenses?select=*", { method: "GET" }, true);
@@ -2137,6 +2159,8 @@
           if (!silent) showToast(`Synced! Pushed ${toPush.length}, total ${expenses.length}`);
         } catch (err) {
           if (!silent) showToast("Sync failed: " + (err.message || err));
+        } finally {
+          isSyncing = false;
         }
       }
 
@@ -3304,6 +3328,7 @@
           settings.budgetAlertsEnabled = document.getElementById("toggleBudgetAlerts").checked;
           await saveUserSettings();
           await syncScheduledNotifications(false);
+          syncWithCloud(true);
         });
         document.getElementById("btnTestNotif").addEventListener("click", async () => {
           let perm = await getNotificationPermissionState();
@@ -3337,11 +3362,12 @@
           await saveUserSettings();
           renderAll();
           syncScheduledNotifications(true);
+          syncWithCloud(true);
           showToast("Budgets saved");
         });
 
         document.getElementById("themeSelect").addEventListener("change", async (e) => {
-          settings.theme = e.target.value; await saveUserSettings(); applyTheme();
+          settings.theme = e.target.value; await saveUserSettings(); applyTheme(); syncWithCloud(true);
         });
 
         // Backup & Restore
@@ -3365,6 +3391,7 @@
               const allExps = await dbGetUserExpenses(currentUser.id);
               expenses = allExps.filter((x) => !x.deleted);
               applyTheme(); renderAll();
+              syncWithCloud(true);
               showToast(`Imported ${data.expenses.length} expenses!`);
             } catch { showToast("Invalid backup file"); }
             e.target.value = "";
@@ -3425,6 +3452,23 @@
         const ln = getLocalNotifications();
         if (ln && isNativeCapacitor()) {
           ln.addListener("localNotificationActionPerformed", () => { if (currentUser) switchView("overview"); }).catch(() => {});
+        }
+
+        // Automatic cross-device sync (Android <-> Desktop via Supabase)
+        window.addEventListener("online", () => {
+          if (currentUser) syncWithCloud(true);
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible" && currentUser && navigator.onLine) {
+            syncWithCloud(true);
+          }
+        });
+        if (!autoSyncTimer) {
+          autoSyncTimer = setInterval(() => {
+            if (currentUser && navigator.onLine && document.visibilityState === "visible") {
+              syncWithCloud(true);
+            }
+          }, 60000);
         }
       }
 

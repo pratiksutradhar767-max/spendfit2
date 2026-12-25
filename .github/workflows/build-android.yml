@@ -30,15 +30,12 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Inject optional Clerk Publishable Key from GitHub Secret
+      - name: Inject optional Clerk & Supabase config from GitHub Secrets
         env:
           CLERK_PK: ${{ secrets.CLERK_PUBLISHABLE_KEY }}
-        run: |
-          if [ -n "$CLERK_PK" ]; then
-            node -e "const fs=require('fs'); const p='www/index.html'; const s=fs.readFileSync(p,'utf8'); const pk=process.env.CLERK_PK.trim(); fs.writeFileSync(p, s.replace(/const DEFAULT_CLERK_PUBLISHABLE_KEY = \"[^\"]*\";/, 'const DEFAULT_CLERK_PUBLISHABLE_KEY = ' + JSON.stringify(pk) + ';')); console.log('Injected Clerk publishable key from secret.');"
-          else
-            echo "No CLERK_PUBLISHABLE_KEY secret set; APK will allow entering it in-app."
-          fi
+          SB_URL: ${{ secrets.SUPABASE_URL }}
+          SB_ANON: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: node .github/scripts/inject-config.js
 
       - name: Ensure Android platform & sync web files
         run: |

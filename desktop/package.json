@@ -1,0 +1,35 @@
+{
+  "name": "spendfit-desktop",
+  "version": "2.0.0",
+  "description": "Spendfit Desktop — Daily, Weekly, Monthly & Yearly Spending Tracker (synced with Android via Clerk + Supabase)",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.spendfit.desktop",
+    "productName": "Spendfit",
+    "artifactName": "Spendfit-Desktop-${version}.exe",
+    "files": [
+      "main.js",
+      "www/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Spendfit-Desktop-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  }
+}
