@@ -817,25 +817,97 @@
       padding: 4px 0;
       user-select: none;
     }
+
+    /* Clerk integration styles */
+    .clerk-banner {
+      background: var(--primary-soft);
+      border: 1px solid rgba(37, 99, 235, 0.25);
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 14px;
+      font-size: 12.5px;
+    }
+    .clerk-banner strong { color: var(--primary); display: block; margin-bottom: 4px; }
+    .clerk-mount {
+      display: flex;
+      justify-content: center;
+      margin: 6px 0 8px;
+      min-height: 120px;
+    }
+    .clerk-mount .cl-rootBox,
+    .clerk-mount .cl-cardBox {
+      width: 100%;
+      max-width: 100%;
+      box-shadow: none !important;
+    }
+    .divider-text {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin: 14px 0 10px;
+    }
+    .divider-text::before, .divider-text::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
   </style>
 </head>
 <body>
 
-  <!-- AUTH SCREEN (Password Login / Sign Up / Recovery Reset) -->
+  <!-- AUTH SCREEN (Clerk Auth + Optional Offline Local Account Fallback) -->
   <div class="auth-screen" id="authScreen">
     <div class="auth-card">
       <div class="auth-brand">
         <div class="brand-logo">S</div>
         <h1>Spendfit</h1>
-        <p>Sign in to protect your spending history</p>
+        <p>Sign in with password to protect your spending history</p>
       </div>
 
-      <div class="seg-tabs" id="authTabs">
-        <button class="seg-tab active" data-auth-tab="signin">Sign In</button>
-        <button class="seg-tab" data-auth-tab="signup">Create Account</button>
+      <!-- Clerk Setup Banner (shown when Publishable Key is not configured yet) -->
+      <div class="clerk-banner hidden" id="clerkSetupBanner">
+        <strong>Connect Clerk (app_3NqKMEta81aFsEdRP80QzYH2xIz)</strong>
+        <div class="muted" style="margin-bottom:8px;">
+          Paste your Clerk <code>pk_test_...</code> or <code>pk_live_...</code> Publishable Key from the Clerk Dashboard (safe for client apps; never paste a secret key).
+        </div>
+        <input type="text" class="input mb-8" id="clerkKeyInput" placeholder="pk_test_..." autocomplete="off" />
+        <button type="button" class="btn btn-primary btn-full" id="btnSaveClerkKeyAuth">Enable Clerk Login</button>
+      </div>
+
+      <!-- Clerk Loading / Offline Notice -->
+      <div class="clerk-banner hidden" id="clerkOfflineBanner">
+        <strong id="clerkOfflineTitle">Clerk Offline Mode</strong>
+        <div class="muted mb-8" id="clerkOfflineMsg">No internet connection detected. You can continue offline with your cached account and sync later.</div>
+        <button type="button" class="btn btn-primary btn-full" id="btnContinueCachedClerk">Continue Offline</button>
       </div>
 
       <div class="auth-error hidden" id="authError"></div>
+
+      <!-- Clerk Hosted UI Mount (Sign In / Sign Up with Password) -->
+      <div id="clerkAuthSection" class="hidden">
+        <div class="seg-tabs" id="clerkTabs">
+          <button class="seg-tab active" data-clerk-tab="signin">Sign In</button>
+          <button class="seg-tab" data-clerk-tab="signup">Create Account</button>
+        </div>
+        <div class="clerk-mount" id="clerkAuthMount">
+          <div class="muted">Loading Clerk login...</div>
+        </div>
+        <div class="divider-text">or</div>
+        <button type="button" class="btn btn-outline btn-full" id="btnToggleLocalFallback">Use Offline Local Account</button>
+      </div>
+
+      <!-- Local Offline Fallback (PBKDF2-SHA256 + IndexedDB) -->
+      <div id="localAuthSection">
+        <div class="seg-tabs" id="authTabs">
+          <button class="seg-tab active" data-auth-tab="signin">Sign In</button>
+          <button class="seg-tab" data-auth-tab="signup">Create Account</button>
+        </div>
 
       <!-- Sign In Form -->
       <form id="signinForm">
@@ -913,8 +985,10 @@
       </form>
 
       <div class="muted mt-12" style="text-align:center;" id="authFooterNote">
-        🔒 Encrypted locally with PBKDF2-SHA256 & IndexedDB database (free, offline-ready).
+        🔒 Powered by Clerk Auth + IndexedDB long-term database (free, offline-ready).
       </div>
+      </div><!-- /localAuthSection -->
+      <button type="button" class="btn btn-soft btn-full mt-8 hidden" id="btnBackToClerkAuth">Back to Clerk Login</button>
     </div>
   </div>
 
@@ -1085,6 +1159,7 @@
         </div>
         <div class="user-chip">
           <div class="avatar" id="accountAvatar">U</div>
+          <div id="clerkUserButtonMount" class="hidden"></div>
           <div style="min-width:0; flex:1;">
             <div style="font-weight:800; font-size:15px;" id="accountUsername">User</div>
             <div class="muted" id="accountEmail">On-device account</div>
@@ -1094,6 +1169,21 @@
           <button class="btn btn-outline" id="btnOpenChangePw">Change Password</button>
           <button class="btn btn-danger" id="btnSignOut">Sign Out</button>
         </div>
+        <button type="button" class="btn btn-soft btn-full mt-8 hidden" id="btnMigrateLocalToClerk">Import Offline Local Expenses</button>
+        <details class="mt-8" id="clerkSettingsDetails">
+          <summary>Clerk Authentication Settings</summary>
+          <div class="mt-8">
+            <div class="muted mb-8" id="clerkSettingsInfo">App ID: <code>app_3NqKMEta81aFsEdRP80QzYH2xIz</code></div>
+            <div class="field mb-8">
+              <label for="clerkSettingsKeyInput">Publishable Key (pk_test_... / pk_live_...)</label>
+              <input type="text" class="input" id="clerkSettingsKeyInput" placeholder="pk_test_..." autocomplete="off" />
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-soft" id="btnSaveClerkKeySettings">Save Clerk Key</button>
+              <button type="button" class="btn btn-outline" id="btnClearClerkKeySettings">Clear Key</button>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- Long-Term Database & Cloud Sync Card -->
@@ -1412,7 +1502,13 @@
     (function () {
       "use strict";
 
-      // Optional: Bake your free Supabase project URL & anon key here if you want every APK user to share one cloud database.
+      // Clerk Publishable Key for app_3NqKMEta81aFsEdRP80QzYH2xIz (injected at CI build time from GitHub Secret CLERK_PUBLISHABLE_KEY, or entered inside the app — NEVER commit keys to GitHub!)
+      const DEFAULT_CLERK_PUBLISHABLE_KEY = "";
+      const CLERK_APP_ID = "app_3NqKMEta81aFsEdRP80QzYH2xIz";
+      const CLERK_KEY_LS = "spendfit_clerk_pk";
+      const CLERK_CACHE_LS = "spendfit_clerk_cached_user";
+
+      // Optional: Bake your free Supabase project URL & anon key here for automatic cloud backup across devices.
       const DEFAULT_CLOUD_CONFIG = { url: "", anonKey: "" };
 
       const DB_NAME = "spendfit_db";
@@ -1456,6 +1552,8 @@
 
       let db = null;
       let currentUser = null;
+      let clerkInstance = null;
+      let clerkAuthTab = "signin";
       let expenses = [];
       let settings = { ...DEFAULT_SETTINGS };
       let activeView = "overview";
@@ -1464,6 +1562,161 @@
       let insightTf = "1w";
       let selectedCategory = "food";
       let toastTimer = null;
+
+      // ---------- Clerk Authentication Helpers ----------
+      function getClerkPublishableKey() {
+        const saved = (localStorage.getItem(CLERK_KEY_LS) || "").trim();
+        if (saved) return saved;
+        return (DEFAULT_CLERK_PUBLISHABLE_KEY || "").trim();
+      }
+
+      function isValidClerkPublishableKey(pk) {
+        return /^pk_(test|live)_[A-Za-z0-9+/=_-]+$/.test((pk || "").trim());
+      }
+
+      function deriveClerkDomain(pk) {
+        const parts = pk.trim().split("_");
+        if (parts.length < 3) throw new Error("Invalid Clerk publishable key format.");
+        let b64 = parts.slice(2).join("_").replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        const decoded = atob(b64).replace(/\$+$/, "");
+        if (!decoded || decoded.includes(" ")) throw new Error("Could not decode Clerk domain from key.");
+        return decoded;
+      }
+
+      function getCachedClerkUser() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(CLERK_CACHE_LS) || "null");
+          return parsed && parsed.id ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+
+      function cacheClerkUser(user) {
+        if (user) localStorage.setItem(CLERK_CACHE_LS, JSON.stringify(user));
+        else localStorage.removeItem(CLERK_CACHE_LS);
+      }
+
+      function loadExternalScript(src, attrs) {
+        return new Promise((resolve, reject) => {
+          const existing = document.querySelector(`script[src="${src}"]`);
+          if (existing) {
+            if (existing.dataset.loaded === "true") { resolve(); return; }
+            existing.addEventListener("load", resolve, { once: true });
+            existing.addEventListener("error", () => reject(new Error("Failed to load " + src)), { once: true });
+            return;
+          }
+          const script = document.createElement("script");
+          script.src = src;
+          script.async = true;
+          script.crossOrigin = "anonymous";
+          if (attrs) {
+            Object.entries(attrs).forEach(([k, v]) => script.setAttribute(k, v));
+          }
+          script.onload = () => { script.dataset.loaded = "true"; resolve(); };
+          script.onerror = () => reject(new Error("Could not reach Clerk server. Check your internet connection."));
+          document.head.appendChild(script);
+        });
+      }
+
+      async function loadClerkInstance(pk) {
+        if (clerkInstance && clerkInstance.__pk === pk) return clerkInstance;
+        const domain = deriveClerkDomain(pk);
+        const src = `https://${domain}/npm/@clerk/clerk-js@5/dist/clerk.browser.js`;
+        await loadExternalScript(src, { "data-clerk-publishable-key": pk });
+
+        // Wait briefly for window.Clerk global if needed
+        let tries = 0;
+        while (!window.Clerk && tries < 30) {
+          await new Promise((r) => setTimeout(r, 100));
+          tries++;
+        }
+        if (!window.Clerk) throw new Error("Clerk SDK failed to initialize.");
+
+        const clerk = window.Clerk;
+        if (!clerk.loaded) {
+          await clerk.load({
+            appearance: {
+              variables: { colorPrimary: "#2563EB", borderRadius: "12px" }
+            }
+          });
+        }
+        clerk.__pk = pk;
+        clerkInstance = clerk;
+        return clerk;
+      }
+
+      function mapClerkUser(clerkUser) {
+        const emailObj = clerkUser.primaryEmailAddress || (clerkUser.emailAddresses && clerkUser.emailAddresses[0]);
+        const email = emailObj ? emailObj.emailAddress : "";
+        const displayName = clerkUser.username || clerkUser.fullName || clerkUser.firstName || (email ? email.split("@")[0] : "Spendfit User");
+        return {
+          id: clerkUser.id,
+          username: displayName,
+          email,
+          provider: "clerk",
+          avatarUrl: clerkUser.imageUrl || ""
+        };
+      }
+
+      function unmountClerkAuth() {
+        const mount = document.getElementById("clerkAuthMount");
+        if (!mount) return;
+        try {
+          if (clerkInstance && clerkInstance.unmountSignIn) clerkInstance.unmountSignIn(mount);
+          if (clerkInstance && clerkInstance.unmountSignUp) clerkInstance.unmountSignUp(mount);
+        } catch { /* ignore unmount errors */ }
+        mount.innerHTML = "";
+      }
+
+      function mountClerkAuthUI(tab) {
+        clerkAuthTab = tab || "signin";
+        document.querySelectorAll("#clerkTabs .seg-tab").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-clerk-tab") === clerkAuthTab);
+        });
+        document.getElementById("clerkAuthSection").classList.remove("hidden");
+        document.getElementById("localAuthSection").classList.add("hidden");
+        document.getElementById("btnBackToClerkAuth").classList.add("hidden");
+        document.getElementById("clerkSetupBanner").classList.add("hidden");
+        document.getElementById("clerkOfflineBanner").classList.add("hidden");
+
+        const mount = document.getElementById("clerkAuthMount");
+        if (!clerkInstance) {
+          mount.innerHTML = '<div class="muted">Loading Clerk login...</div>';
+          return;
+        }
+        unmountClerkAuth();
+        const opts = {
+          routing: "virtual",
+          fallbackRedirectUrl: window.location.origin,
+          signUpFallbackRedirectUrl: window.location.origin
+        };
+        if (clerkAuthTab === "signup") {
+          clerkInstance.mountSignUp(mount, opts);
+        } else {
+          clerkInstance.mountSignIn(mount, opts);
+        }
+      }
+
+      async function findLocalExpensesForMigration() {
+        if (!currentUser || currentUser.provider !== "clerk") return [];
+        const allUsers = await dbGetAll("users");
+        const found = [];
+        for (const u of allUsers) {
+          const rows = await dbGetUserExpenses(u.id);
+          rows.filter((r) => !r.deleted).forEach((r) => found.push(r));
+        }
+        return found;
+      }
+
+      async function requestPersistentStorage() {
+        try {
+          if (navigator.storage && typeof navigator.storage.persist === "function") {
+            await navigator.storage.persist();
+          }
+        } catch { /* ignore */ }
+      }
 
       // ---------- IndexedDB Layer (Multi-user, Multi-year) ----------
       function openDB() {
@@ -1660,10 +1913,41 @@
         document.getElementById("btnFabAdd").classList.remove("hidden");
         document.getElementById("bottomNav").classList.remove("hidden");
 
+        // Mount Clerk UserButton when signed in with Clerk online
+        const ubMount = document.getElementById("clerkUserButtonMount");
+        const avatarEl = document.getElementById("accountAvatar");
+        if (user.provider === "clerk" && clerkInstance && clerkInstance.user) {
+          ubMount.classList.remove("hidden");
+          avatarEl.classList.add("hidden");
+          ubMount.innerHTML = "";
+          try { clerkInstance.mountUserButton(ubMount, { afterSignOutUrl: window.location.origin }); } catch { /* ignore */ }
+          document.getElementById("btnOpenChangePw").textContent = "Manage Account / Password";
+        } else {
+          ubMount.classList.add("hidden");
+          ubMount.innerHTML = "";
+          avatarEl.classList.remove("hidden");
+          document.getElementById("btnOpenChangePw").textContent = user.provider === "clerk" ? "Reconnect to Change Password" : "Change Password";
+        }
+
+        // Offer one-tap migration if local offline expenses exist alongside a Clerk account
+        const migrateBtn = document.getElementById("btnMigrateLocalToClerk");
+        if (user.provider === "clerk") {
+          const localRows = await findLocalExpensesForMigration();
+          if (localRows.length > 0) {
+            migrateBtn.textContent = `Import ${localRows.length} Offline Local Expense${localRows.length === 1 ? "" : "s"}`;
+            migrateBtn.classList.remove("hidden");
+          } else {
+            migrateBtn.classList.add("hidden");
+          }
+        } else {
+          migrateBtn.classList.add("hidden");
+        }
+
         applyTheme();
         renderAll();
         renderCloudUI();
         syncScheduledNotifications(true);
+        syncWithCloud(true);
       }
 
       function showAuthScreen(tab) {
@@ -1673,7 +1957,21 @@
         document.getElementById("btnFabAdd").classList.add("hidden");
         document.getElementById("bottomNav").classList.add("hidden");
         document.getElementById("authScreen").classList.remove("hidden");
-        switchAuthTab(tab || "signin");
+
+        const pk = getClerkPublishableKey();
+        if (pk && clerkInstance) {
+          mountClerkAuthUI("signin");
+        } else if (pk) {
+          document.getElementById("clerkSetupBanner").classList.add("hidden");
+          document.getElementById("clerkAuthSection").classList.add("hidden");
+          document.getElementById("localAuthSection").classList.remove("hidden");
+          switchAuthTab(tab || "signin");
+        } else {
+          document.getElementById("clerkSetupBanner").classList.remove("hidden");
+          document.getElementById("clerkAuthSection").classList.add("hidden");
+          document.getElementById("localAuthSection").classList.remove("hidden");
+          switchAuthTab(tab || "signin");
+        }
       }
 
       function switchAuthTab(tab) {
@@ -1692,7 +1990,7 @@
         el.classList.remove("hidden");
       }
 
-      // ---------- Optional Free Supabase Cloud Sync (REST/Auth, zero CDN) ----------
+      // ---------- Optional Free Supabase Cloud Sync (Clerk Third-Party Auth or Supabase Auth) ----------
       function getCloudConfig() {
         try {
           const saved = JSON.parse(localStorage.getItem(CLOUD_CFG_KEY) || "null");
@@ -1712,6 +2010,18 @@
         else localStorage.removeItem(CLOUD_SESSION_KEY);
       }
 
+      async function getActiveCloudAuth() {
+        if (currentUser && currentUser.provider === "clerk" && clerkInstance && clerkInstance.session) {
+          const token = await clerkInstance.session.getToken();
+          if (token) return { token, userId: currentUser.id, mode: "clerk" };
+        }
+        const sess = getCloudSession();
+        if (sess && sess.access_token && sess.user && sess.user.id) {
+          return { token: sess.access_token, userId: sess.user.id, mode: "supabase" };
+        }
+        return null;
+      }
+
       async function supabaseFetch(path, opts, useAuth) {
         const cfg = getCloudConfig();
         if (!cfg) throw new Error("Cloud not configured");
@@ -1721,9 +2031,9 @@
           ...(opts && opts.headers ? opts.headers : {})
         };
         if (useAuth) {
-          const sess = getCloudSession();
-          if (!sess || !sess.access_token) throw new Error("Not signed in to cloud");
-          headers["Authorization"] = `Bearer ${sess.access_token}`;
+          const auth = await getActiveCloudAuth();
+          if (!auth || !auth.token) throw new Error("Sign in to Clerk or cloud account first");
+          headers["Authorization"] = `Bearer ${auth.token}`;
         }
         const res = await fetch(`${cfg.url.replace(/\/$/, "")}${path}`, { ...opts, headers });
         const txt = await res.text();
@@ -1738,8 +2048,10 @@
 
       async function syncWithCloud(silent) {
         const cfg = getCloudConfig();
-        const sess = getCloudSession();
-        if (!cfg || !sess || !currentUser) return;
+        if (!cfg || !currentUser) return;
+        let auth = null;
+        try { auth = await getActiveCloudAuth(); } catch { auth = null; }
+        if (!auth) return;
         try {
           // 1. Pull remote rows
           const remoteRows = await supabaseFetch("/rest/v1/expenses?select=*", { method: "GET" }, true);
@@ -1776,7 +2088,7 @@
             if (!rem || locTs > remTs) {
               toPush.push({
                 id: loc.id,
-                user_id: sess.user.id,
+                user_id: auth.userId,
                 amount: Number(loc.amount),
                 category: loc.category || "other",
                 note: loc.note || "",
@@ -1795,6 +2107,29 @@
             }, true);
           }
 
+          // 4. Sync user settings (budgets, currency, reminders, theme)
+          try {
+            const remoteSet = await supabaseFetch("/rest/v1/user_settings?select=*", { method: "GET" }, true);
+            const localSetRec = await dbGet("settings", currentUser.id);
+            const localSetTs = localSetRec && localSetRec.updatedAt ? new Date(localSetRec.updatedAt).getTime() : 0;
+            const remSetRow = remoteSet && remoteSet[0];
+            const remSetTs = remSetRow && remSetRow.updated_at ? new Date(remSetRow.updated_at).getTime() : 0;
+            if (remSetRow && remSetTs > localSetTs && remSetRow.settings) {
+              settings = { ...DEFAULT_SETTINGS, ...remSetRow.settings };
+              await dbPut("settings", { userId: currentUser.id, data: settings, updatedAt: remSetRow.updated_at });
+            } else if (!remSetRow || localSetTs > remSetTs) {
+              await supabaseFetch("/rest/v1/user_settings", {
+                method: "POST",
+                headers: { "Prefer": "resolution=merge-duplicates" },
+                body: JSON.stringify([{
+                  user_id: auth.userId,
+                  settings,
+                  updated_at: new Date().toISOString()
+                }])
+              }, true);
+            }
+          } catch { /* user_settings table optional */ }
+
           const refreshed = await dbGetUserExpenses(currentUser.id);
           expenses = refreshed.filter((e) => !e.deleted);
           renderAll();
@@ -1808,6 +2143,7 @@
       function renderCloudUI() {
         const cfg = getCloudConfig();
         const sess = getCloudSession();
+        const clerkActive = Boolean(currentUser && currentUser.provider === "clerk" && clerkInstance && clerkInstance.session);
         const dbBadge = document.getElementById("dbModeBadge");
         const dbStatus = document.getElementById("dbStatus");
         const authBadge = document.getElementById("authModeBadge");
@@ -1817,28 +2153,31 @@
         }
         const authArea = document.getElementById("cloudAuthArea");
         const syncedArea = document.getElementById("cloudSyncedArea");
-        if (cfg && sess) {
+        if (cfg && (clerkActive || sess)) {
           authArea.classList.add("hidden");
           syncedArea.classList.remove("hidden");
-          document.getElementById("cloudSyncStatus").textContent = `Signed in as ${sess.user ? sess.user.email : "cloud user"}`;
+          document.getElementById("cloudSyncStatus").textContent = clerkActive
+            ? `Auto-linked via Clerk (${currentUser.email || currentUser.username})`
+            : `Signed in as ${sess.user ? sess.user.email : "cloud user"}`;
+          document.getElementById("btnCloudSignOut").classList.toggle("hidden", clerkActive);
           dbBadge.textContent = "IDB + Cloud";
           dbBadge.className = "badge badge-ok";
           dbStatus.textContent = "Synced";
-          authBadge.textContent = "Cloud + Local";
-        } else if (cfg) {
+          authBadge.textContent = clerkActive ? "Clerk + Cloud" : "Cloud + Local";
+        } else if (cfg && !clerkActive) {
           authArea.classList.remove("hidden");
           syncedArea.classList.add("hidden");
           dbBadge.textContent = "IndexedDB";
           dbBadge.className = "badge badge-info";
           dbStatus.textContent = "Local";
-          authBadge.textContent = "Local Protected";
+          authBadge.textContent = currentUser && currentUser.provider === "clerk" ? "Clerk Offline" : "Local Protected";
         } else {
           authArea.classList.add("hidden");
           syncedArea.classList.add("hidden");
           dbBadge.textContent = "IndexedDB";
           dbBadge.className = "badge badge-info";
           dbStatus.textContent = "Local";
-          authBadge.textContent = "Local Protected";
+          authBadge.textContent = currentUser && currentUser.provider === "clerk" ? "Clerk Auth" : "Local Protected";
         }
       }
 
@@ -2436,7 +2775,11 @@
       function renderSettings() {
         document.getElementById("accountAvatar").textContent = (currentUser.username || "U").charAt(0).toUpperCase();
         document.getElementById("accountUsername").textContent = currentUser.username;
-        document.getElementById("accountEmail").textContent = currentUser.email || "On-device encrypted account";
+        document.getElementById("accountEmail").textContent = currentUser.provider === "clerk"
+          ? (currentUser.email || `Clerk user (${currentUser.id.slice(0, 12)}…)`)
+          : (currentUser.email || "On-device encrypted account");
+        document.getElementById("clerkSettingsKeyInput").value = getClerkPublishableKey();
+        document.getElementById("clerkSettingsInfo").innerHTML = `App ID: <code>${CLERK_APP_ID}</code> · ${getClerkPublishableKey() ? "Key configured" : "Not configured yet"}`;
 
         // Storage stats
         document.getElementById("dbCount").textContent = String(expenses.length);
@@ -2548,6 +2891,91 @@
 
       // ---------- Events ----------
       function bindEvents() {
+        // Clerk tab switching & key setup
+        document.querySelectorAll("#clerkTabs .seg-tab").forEach((b) => {
+          b.addEventListener("click", () => mountClerkAuthUI(b.getAttribute("data-clerk-tab")));
+        });
+        document.getElementById("btnToggleLocalFallback").addEventListener("click", () => {
+          document.getElementById("clerkAuthSection").classList.add("hidden");
+          document.getElementById("localAuthSection").classList.remove("hidden");
+          document.getElementById("btnBackToClerkAuth").classList.remove("hidden");
+          switchAuthTab("signin");
+        });
+        document.getElementById("btnBackToClerkAuth").addEventListener("click", () => {
+          if (clerkInstance) mountClerkAuthUI(clerkAuthTab);
+        });
+        document.getElementById("btnContinueCachedClerk").addEventListener("click", async () => {
+          const cached = getCachedClerkUser();
+          if (cached) await enterApp(cached);
+        });
+
+        async function saveAndActivateClerkKey(rawKey) {
+          const pk = (rawKey || "").trim();
+          if (!isValidClerkPublishableKey(pk)) {
+            showToast("Enter a valid Clerk key (pk_test_... or pk_live_...)");
+            return false;
+          }
+          localStorage.setItem(CLERK_KEY_LS, pk);
+          showToast("Connecting to Clerk...");
+          try {
+            const clerk = await loadClerkInstance(pk);
+            attachClerkListener(clerk);
+            if (clerk.user) {
+              const mapped = mapClerkUser(clerk.user);
+              cacheClerkUser(mapped);
+              await enterApp(mapped);
+            } else if (!currentUser) {
+              mountClerkAuthUI("signin");
+            } else {
+              renderSettings();
+            }
+            showToast("Clerk authentication enabled!");
+            return true;
+          } catch (err) {
+            showToast("Clerk load failed: " + (err.message || err));
+            return false;
+          }
+        }
+
+        document.getElementById("btnSaveClerkKeyAuth").addEventListener("click", () => {
+          saveAndActivateClerkKey(document.getElementById("clerkKeyInput").value);
+        });
+        document.getElementById("btnSaveClerkKeySettings").addEventListener("click", () => {
+          saveAndActivateClerkKey(document.getElementById("clerkSettingsKeyInput").value);
+        });
+        document.getElementById("btnClearClerkKeySettings").addEventListener("click", () => {
+          if (!confirm("Remove the saved Clerk publishable key from this device?")) return;
+          localStorage.removeItem(CLERK_KEY_LS);
+          cacheClerkUser(null);
+          clerkInstance = null;
+          renderSettings();
+          showToast("Clerk key cleared. Local account fallback remains active.");
+        });
+        document.getElementById("btnMigrateLocalToClerk").addEventListener("click", async () => {
+          if (!currentUser || currentUser.provider !== "clerk") return;
+          const localRows = await findLocalExpensesForMigration();
+          if (localRows.length === 0) { showToast("No offline local expenses found."); return; }
+          let count = 0;
+          for (const row of localRows) {
+            await saveExpenseRecord({
+              id: row.id,
+              amount: row.amount,
+              category: row.category,
+              note: row.note,
+              date: row.date,
+              updatedAt: row.updatedAt || new Date().toISOString(),
+              deleted: false
+            });
+            count++;
+          }
+          const refreshed = await dbGetUserExpenses(currentUser.id);
+          expenses = refreshed.filter((x) => !x.deleted);
+          document.getElementById("btnMigrateLocalToClerk").classList.add("hidden");
+          renderAll();
+          showToast(`Imported ${count} expenses into your Clerk account!`);
+          syncWithCloud(true);
+        });
+
         // Auth tabs & password toggles
         document.querySelectorAll("#authTabs .seg-tab").forEach((b) => {
           b.addEventListener("click", () => switchAuthTab(b.getAttribute("data-auth-tab")));
@@ -2669,12 +3097,27 @@
         });
 
         // Sign Out & Change Password
-        document.getElementById("btnSignOut").addEventListener("click", () => {
+        document.getElementById("btnSignOut").addEventListener("click", async () => {
+          const wasClerk = currentUser && currentUser.provider === "clerk";
           clearSession();
+          if (wasClerk) {
+            cacheClerkUser(null);
+            if (clerkInstance && clerkInstance.signOut) {
+              try { await clerkInstance.signOut(); } catch { /* ignore offline signout errors */ }
+            }
+          }
           showAuthScreen("signin");
           showToast("Signed out safely");
         });
         document.getElementById("btnOpenChangePw").addEventListener("click", () => {
+          if (currentUser && currentUser.provider === "clerk") {
+            if (clerkInstance && clerkInstance.user) {
+              clerkInstance.openUserProfile();
+            } else {
+              showToast("Reconnect to internet to manage your Clerk password.");
+            }
+            return;
+          }
           document.getElementById("changePwError").classList.add("hidden");
           document.getElementById("changePwForm").reset();
           document.getElementById("changePwBackdrop").classList.add("open");
@@ -2986,11 +3429,60 @@
       }
 
       // ---------- Bootstrap ----------
+      let clerkListenerAttached = false;
+      function attachClerkListener(clerk) {
+        if (clerkListenerAttached || !clerk || typeof clerk.addListener !== "function") return;
+        clerkListenerAttached = true;
+        clerk.addListener(async ({ user }) => {
+          if (user) {
+            const mapped = mapClerkUser(user);
+            cacheClerkUser(mapped);
+            if (!currentUser || currentUser.id !== mapped.id || currentUser.provider !== "clerk") {
+              await enterApp(mapped);
+              showToast(`Welcome, ${mapped.username}!`);
+            }
+          } else if (currentUser && currentUser.provider === "clerk" && navigator.onLine) {
+            cacheClerkUser(null);
+            showAuthScreen("signin");
+          }
+        });
+      }
+
       async function init() {
         applyTheme();
         bindEvents();
         try {
           db = await openDB();
+          await requestPersistentStorage();
+
+          // 1. Prefer Clerk authentication when a Publishable Key is configured
+          const pk = getClerkPublishableKey();
+          if (pk && isValidClerkPublishableKey(pk)) {
+            try {
+              const clerk = await loadClerkInstance(pk);
+              attachClerkListener(clerk);
+              if (clerk.user) {
+                const mapped = mapClerkUser(clerk.user);
+                cacheClerkUser(mapped);
+                await enterApp(mapped);
+                return;
+              }
+              mountClerkAuthUI("signin");
+              return;
+            } catch (err) {
+              const cached = getCachedClerkUser();
+              if (cached) {
+                document.getElementById("clerkOfflineTitle").textContent = "Clerk Offline Mode";
+                document.getElementById("clerkOfflineMsg").textContent =
+                  `Could not reach Clerk (${err.message || "offline"}). Continue offline as ${cached.username} — your data stays safe in IndexedDB.`;
+                document.getElementById("clerkOfflineBanner").classList.remove("hidden");
+              } else {
+                showAuthError("Clerk failed to load: " + (err.message || err) + ". You can sign in locally below while offline.");
+              }
+            }
+          }
+
+          // 2. Existing local session or fallback login screen (also prompts for Clerk key if unset)
           const savedUid = getSavedSessionUserId();
           if (savedUid) {
             const user = await dbGet("users", savedUid);
