@@ -1623,9 +1623,13 @@
           const existing = document.querySelector(`script[src="${src}"]`);
           if (existing) {
             if (existing.dataset.loaded === "true") { resolve(); return; }
-            existing.addEventListener("load", resolve, { once: true });
-            existing.addEventListener("error", () => reject(new Error("Failed to load " + src)), { once: true });
-            return;
+            if (existing.dataset.failed === "true") {
+              existing.remove();
+            } else {
+              existing.addEventListener("load", resolve, { once: true });
+              existing.addEventListener("error", () => reject(new Error("Failed to load " + src)), { once: true });
+              return;
+            }
           }
           const script = document.createElement("script");
           script.src = src;
@@ -1634,8 +1638,18 @@
           if (attrs) {
             Object.entries(attrs).forEach(([k, v]) => script.setAttribute(k, v));
           }
-          script.onload = () => { script.dataset.loaded = "true"; resolve(); };
-          script.onerror = () => reject(new Error("Could not reach Clerk server. Check your internet connection."));
+          const timer = setTimeout(() => {
+            script.dataset.failed = "true";
+            script.remove();
+            reject(new Error("Clerk timed out. Check your internet connection and tap Retry."));
+          }, 12000);
+          script.onload = () => { clearTimeout(timer); script.dataset.loaded = "true"; resolve(); };
+          script.onerror = () => {
+            clearTimeout(timer);
+            script.dataset.failed = "true";
+            script.remove();
+            reject(new Error("Could not reach Clerk server. Check your internet connection."));
+          };
           document.head.appendChild(script);
         });
       }
@@ -1738,10 +1752,55 @@
         } catch { /* ignore */ }
       }
 
-      // ---------- IndexedDB Layer (Multi-user, Multi-year) ----------
+      // ---------- IndexedDB Layer with Automatic Persistent Fallback (never null!) ----------
+      const FALLBACK_DB_KEY = "spendfit_fallback_db_v1";
+      let dbReadyPromise = null;
+      let usingFallbackDB = false;
+
+      function readFallbackStore() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(FALLBACK_DB_KEY) || "null");
+          if (parsed && typeof parsed === "object") {
+            return {
+              users: parsed.users || {},
+              expenses: parsed.expenses || {},
+              settings: parsed.settings || {},
+              meta: parsed.meta || {}
+            };
+          }
+        } catch { /* ignore */ }
+        return { users: {}, expenses: {}, settings: {}, meta: {} };
+      }
+
+      function writeFallbackStore(store) {
+        try {
+          localStorage.setItem(FALLBACK_DB_KEY, JSON.stringify(store));
+        } catch { /* ignore quota */ }
+      }
+
+      function fallbackKeyFor(storeName, val) {
+        if (storeName === "users") return val.id;
+        if (storeName === "expenses") return val.key;
+        if (storeName === "settings") return val.userId;
+        return val.key;
+      }
+
       function openDB() {
         return new Promise((resolve, reject) => {
-          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          if (typeof indexedDB === "undefined" || !indexedDB) {
+            reject(new Error("IndexedDB unavailable"));
+            return;
+          }
+          let settled = false;
+          const finish = (fn, arg) => { if (!settled) { settled = true; clearTimeout(timer); fn(arg); } };
+          const timer = setTimeout(() => finish(reject, new Error("IndexedDB open timed out")), 4000);
+          let req;
+          try {
+            req = indexedDB.open(DB_NAME, DB_VERSION);
+          } catch (err) {
+            finish(reject, err);
+            return;
+          }
           req.onupgradeneeded = (e) => {
             const database = e.target.result;
             if (!database.objectStoreNames.contains("users")) {
@@ -1760,27 +1819,95 @@
               database.createObjectStore("meta", { keyPath: "key" });
             }
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
+          req.onblocked = () => finish(reject, new Error("IndexedDB blocked"));
+          req.onsuccess = () => finish(resolve, req.result);
+          req.onerror = () => finish(reject, req.error || new Error("IndexedDB open error"));
         });
       }
 
-      function idbOp(storeName, mode, fn) {
+      async function ensureDB() {
+        if (db || usingFallbackDB) return;
+        if (!dbReadyPromise) {
+          dbReadyPromise = (async () => {
+            try {
+              db = await openDB();
+              usingFallbackDB = false;
+            } catch {
+              db = null;
+              usingFallbackDB = true;
+            }
+          })();
+        }
+        await dbReadyPromise;
+      }
+
+      async function dbGet(storeName, key) {
+        await ensureDB();
+        if (usingFallbackDB) {
+          const all = readFallbackStore();
+          return all[storeName] ? (all[storeName][key] || undefined) : undefined;
+        }
         return new Promise((resolve, reject) => {
-          const tx = db.transaction(storeName, mode);
-          const store = tx.objectStore(storeName);
-          const req = fn(store);
+          const tx = db.transaction(storeName, "readonly");
+          const req = tx.objectStore(storeName).get(key);
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
       }
 
-      const dbGet = (store, key) => idbOp(store, "readonly", (s) => s.get(key));
-      const dbPut = (store, val) => idbOp(store, "readwrite", (s) => s.put(val));
-      const dbDel = (store, key) => idbOp(store, "readwrite", (s) => s.delete(key));
-      const dbGetAll = (store) => idbOp(store, "readonly", (s) => s.getAll());
+      async function dbPut(storeName, val) {
+        await ensureDB();
+        if (usingFallbackDB) {
+          const all = readFallbackStore();
+          all[storeName] = all[storeName] || {};
+          all[storeName][fallbackKeyFor(storeName, val)] = val;
+          writeFallbackStore(all);
+          return val;
+        }
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readwrite");
+          const req = tx.objectStore(storeName).put(val);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
 
-      function dbGetUserExpenses(userId) {
+      async function dbDel(storeName, key) {
+        await ensureDB();
+        if (usingFallbackDB) {
+          const all = readFallbackStore();
+          if (all[storeName]) delete all[storeName][key];
+          writeFallbackStore(all);
+          return;
+        }
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readwrite");
+          const req = tx.objectStore(storeName).delete(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function dbGetAll(storeName) {
+        await ensureDB();
+        if (usingFallbackDB) {
+          const all = readFallbackStore();
+          return Object.values(all[storeName] || {});
+        }
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readonly");
+          const req = tx.objectStore(storeName).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function dbGetUserExpenses(userId) {
+        await ensureDB();
+        if (usingFallbackDB) {
+          const all = readFallbackStore();
+          return Object.values(all.expenses || {}).filter((e) => e.userId === userId);
+        }
         return new Promise((resolve, reject) => {
           const tx = db.transaction("expenses", "readonly");
           const idx = tx.objectStore("expenses").index("by_user");
@@ -1970,7 +2097,7 @@
         syncWithCloud(true);
       }
 
-      function showAuthScreen(tab) {
+      function showAuthScreen(tab, keepError) {
         currentUser = null;
         expenses = [];
         document.getElementById("appShell").classList.add("hidden");
@@ -1985,17 +2112,21 @@
           document.getElementById("clerkSetupBanner").classList.add("hidden");
           document.getElementById("clerkAuthSection").classList.add("hidden");
           document.getElementById("localAuthSection").classList.remove("hidden");
-          switchAuthTab(tab || "signin");
+          document.getElementById("btnBackToClerkAuth").classList.remove("hidden");
+          document.getElementById("btnBackToClerkAuth").textContent = "Retry Clerk Login";
+          switchAuthTab(tab || "signin", keepError);
         } else {
           document.getElementById("clerkSetupBanner").classList.remove("hidden");
           document.getElementById("clerkAuthSection").classList.add("hidden");
           document.getElementById("localAuthSection").classList.remove("hidden");
-          switchAuthTab(tab || "signin");
+          switchAuthTab(tab || "signin", keepError);
         }
       }
 
-      function switchAuthTab(tab) {
-        document.getElementById("authError").classList.add("hidden");
+      function switchAuthTab(tab, keepError) {
+        if (!keepError) {
+          document.getElementById("authError").classList.add("hidden");
+        }
         document.querySelectorAll("#authTabs .seg-tab").forEach((b) => {
           b.classList.toggle("active", b.getAttribute("data-auth-tab") === tab);
         });
@@ -2925,8 +3056,15 @@
           document.getElementById("btnBackToClerkAuth").classList.remove("hidden");
           switchAuthTab("signin");
         });
-        document.getElementById("btnBackToClerkAuth").addEventListener("click", () => {
-          if (clerkInstance) mountClerkAuthUI(clerkAuthTab);
+        document.getElementById("btnBackToClerkAuth").addEventListener("click", async () => {
+          if (clerkInstance) {
+            mountClerkAuthUI(clerkAuthTab);
+            return;
+          }
+          const pk = getClerkPublishableKey();
+          if (pk && isValidClerkPublishableKey(pk)) {
+            await saveAndActivateClerkKey(pk);
+          }
         });
         document.getElementById("btnContinueCachedClerk").addEventListener("click", async () => {
           const cached = getCachedClerkUser();
@@ -3495,47 +3633,52 @@
       async function init() {
         applyTheme();
         bindEvents();
-        try {
-          db = await openDB();
+        await ensureDB();
+        if (!usingFallbackDB) {
           await requestPersistentStorage();
+        }
 
-          // 1. Prefer Clerk authentication when a Publishable Key is configured
-          const pk = getClerkPublishableKey();
-          if (pk && isValidClerkPublishableKey(pk)) {
-            try {
-              const clerk = await loadClerkInstance(pk);
-              attachClerkListener(clerk);
-              if (clerk.user) {
-                const mapped = mapClerkUser(clerk.user);
-                cacheClerkUser(mapped);
-                await enterApp(mapped);
-                return;
-              }
-              mountClerkAuthUI("signin");
+        // 1. Prefer Clerk authentication when a Publishable Key is configured
+        let clerkErrMsg = "";
+        const pk = getClerkPublishableKey();
+        if (pk && isValidClerkPublishableKey(pk)) {
+          try {
+            const clerk = await loadClerkInstance(pk);
+            attachClerkListener(clerk);
+            if (clerk.user) {
+              const mapped = mapClerkUser(clerk.user);
+              cacheClerkUser(mapped);
+              await enterApp(mapped);
               return;
-            } catch (err) {
-              const cached = getCachedClerkUser();
-              if (cached) {
-                document.getElementById("clerkOfflineTitle").textContent = "Clerk Offline Mode";
-                document.getElementById("clerkOfflineMsg").textContent =
-                  `Could not reach Clerk (${err.message || "offline"}). Continue offline as ${cached.username} — your data stays safe in IndexedDB.`;
-                document.getElementById("clerkOfflineBanner").classList.remove("hidden");
-              } else {
-                showAuthError("Clerk failed to load: " + (err.message || err) + ". You can sign in locally below while offline.");
-              }
+            }
+            mountClerkAuthUI("signin");
+            return;
+          } catch (err) {
+            const cached = getCachedClerkUser();
+            if (cached) {
+              document.getElementById("clerkOfflineTitle").textContent = "Clerk Offline Mode";
+              document.getElementById("clerkOfflineMsg").textContent =
+                `Could not reach Clerk (${err.message || "offline"}). Continue offline as ${cached.username} — your data stays safe on this device.`;
+              document.getElementById("clerkOfflineBanner").classList.remove("hidden");
+            } else {
+              clerkErrMsg = "Clerk could not load: " + (err.message || err) + ". You can retry Clerk or sign in locally below.";
             }
           }
+        }
 
-          // 2. Existing local session or fallback login screen (also prompts for Clerk key if unset)
+        // 2. Existing local session or fallback login screen (also prompts for Clerk key if unset)
+        try {
           const savedUid = getSavedSessionUserId();
           if (savedUid) {
             const user = await dbGet("users", savedUid);
             if (user) { await enterApp(user); return; }
           }
           const allUsers = await dbGetAll("users");
-          showAuthScreen(allUsers.length > 0 ? "signin" : "signup");
+          if (clerkErrMsg) showAuthError(clerkErrMsg);
+          showAuthScreen(allUsers.length > 0 ? "signin" : "signup", Boolean(clerkErrMsg));
         } catch (err) {
-          showAuthError("Database failed to open: " + (err.message || err));
+          showAuthError("Storage error: " + (err.message || err));
+          showAuthScreen("signup", true);
         }
       }
 
